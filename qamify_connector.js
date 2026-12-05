@@ -8,7 +8,12 @@
 const BASE_URL = 'https://api.qamify.site';
 const API_KEY = process.env.QAMIFY_API_KEY; // nunca hardcodear la clave aquí
 
+function requireKey() {
+  if (!API_KEY) throw new Error('Falta QAMIFY_API_KEY en las variables de entorno.');
+}
+
 function authHeaders() {
+  requireKey();
   return { Authorization: `Bearer ${API_KEY}`, 'Content-Type': 'application/json' };
 }
 
@@ -30,34 +35,32 @@ function normalizeProduct(p) {
 }
 
 async function getProducts() {
-  const fetch = require('node-fetch');
-  const res = await fetch(`${BASE_URL}/v1/products`, { headers: authHeaders() });
+  const res = await fetch(`${BASE_URL}/v1/products`, { headers: authHeaders(), signal: AbortSignal.timeout(20000) });
   const data = await res.json();
-  if (!data.ok) throw new Error(`Qamify getProducts: ${data.error?.code || 'error desconocido'}`);
+  if (!res.ok || !data.ok || !Array.isArray(data.products)) throw new Error(`Qamify getProducts HTTP ${res.status}: ${data.error?.message || data.error?.code || 'respuesta inesperada'}`);
   return data.products.map(normalizeProduct);
 }
 
 async function getProduct(externalId) {
-  const fetch = require('node-fetch');
-  const res = await fetch(`${BASE_URL}/v1/products/${encodeURIComponent(externalId)}`, { headers: authHeaders() });
+  const res = await fetch(`${BASE_URL}/v1/products/${encodeURIComponent(externalId)}`, { headers: authHeaders(), signal: AbortSignal.timeout(20000) });
   const data = await res.json();
-  if (!data.ok) return null;
+  if (!res.ok || !data.ok) return null;
   return normalizeProduct(data.product);
 }
 
 // Crea una orden real. idempotencyKey debe ser único por intento de compra
 // (mismo key en reintentos → Qamify no vuelve a cobrar, devuelve la misma orden).
 async function createOrder({ idempotencyKey, externalId, qty }) {
-  const fetch = require('node-fetch');
   try {
     const res = await fetch(`${BASE_URL}/v1/orders`, {
       method: 'POST',
       headers: { ...authHeaders(), 'Idempotency-Key': idempotencyKey },
       body: JSON.stringify({ product_id: Number(externalId), qty: qty || 1 }),
+      signal: AbortSignal.timeout(30000),
     });
     const data = await res.json();
-    if (!data.ok) {
-      return { success: false, error: { code: data.error.code, message: data.error.message, raw: data.error } };
+    if (!res.ok || !data.ok) {
+      return { success: false, safeToRefund: res.status >= 400 && res.status < 500, ambiguous: res.status >= 500, error: { code: data.error?.code || `http_${res.status}`, message: data.error?.message || `Qamify HTTP ${res.status}`, raw: data.error } };
     }
     return {
       success: true,
@@ -69,15 +72,14 @@ async function createOrder({ idempotencyKey, externalId, qty }) {
     };
   } catch (err) {
     // Error de red/timeout: seguro reintentar con la MISMA idempotencyKey más tarde
-    return { success: false, error: { code: 'network_error', message: err.message, retryable: true } };
+    return { success: false, ambiguous: true, safeToRefund: false, error: { code: 'network_error', message: err.message, retryable: true } };
   }
 }
 
 async function getBalance() {
-  const fetch = require('node-fetch');
-  const res = await fetch(`${BASE_URL}/v1/balance`, { headers: authHeaders() });
+  const res = await fetch(`${BASE_URL}/v1/balance`, { headers: authHeaders(), signal: AbortSignal.timeout(20000) });
   const data = await res.json();
-  if (!data.ok) throw new Error('Qamify getBalance: error');
+  if (!res.ok || !data.ok) throw new Error(`Qamify getBalance HTTP ${res.status}: ${data.error?.message || 'error'}`);
   return Number(data.balance);
 }
 

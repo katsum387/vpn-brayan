@@ -24,6 +24,7 @@ const novaService = require('./routes/nova');
 const { syncShopCatalog } = require('./shop_sync');
 const digitalcoreConnector = require('./digitalcore_connector');
 const vexoranConnector = require('./vexoran_connector');
+const qamifyConnector = require('./qamify_connector');
 
 // =================== PLAN TYPES ====================
 // Todos los tipos de plan con pool propio
@@ -4294,6 +4295,8 @@ bot.action(/^shop_cup_approve:(\d+)$/, async (ctx) => {
       result = await digitalcoreConnector.createOrder({ productId: product.external_id, qty });
     } else if (product.source === 'vexoran') {
       result = await vexoranConnector.createOrder({ productId: product.external_id, idempotencyKey, qty });
+    } else if (product.source === 'qamify') {
+      result = await qamifyConnector.createOrder({ externalId: product.external_id, idempotencyKey, qty });
     } else {
       result = { success: false, safeToRefund: false, ambiguous: true, error: { code: 'unsupported_source', message: `Fuente no soportada: ${product.source}` } };
     }
@@ -4433,6 +4436,8 @@ bot.action(/^shop_confirm:(\d+):(\d+)$/, async (ctx) => {
         idempotencyKey,
         qty
       });
+    } else if (product.source === 'qamify') {
+      result = await qamifyConnector.createOrder({ externalId: product.external_id, idempotencyKey, qty });
     } else {
       result = {
         success: false,
@@ -4913,19 +4918,50 @@ bot.on('message', async (ctx, next) => {
   return;
 });
 
+// /productos — catálogo disponible en formato de tabla.
+bot.command('productos', async (ctx) => {
+  try {
+    const products = await db.getActiveShopProducts();
+    const available = (products || []).filter(p => p.active && !isShopSoldOut(p));
+    if (!available.length) {
+      await ctx.reply('🛍️ No hay productos disponibles en este momento.');
+      return;
+    }
+
+    const rows = available.slice(0, 35).map((p, i) => {
+      const name = String(p.name || 'Producto').replace(/[\\r\\n\\t]/g, ' ').slice(0, 29);
+      const price = `$${Number(p.final_price_usd || 0).toFixed(2)}`;
+      const stock = Number(p.stock) < 0 ? 'Ilimitado' : (p.stock == null ? '—' : String(p.stock));
+      const provider = String(p.source || '').toUpperCase();
+      return `${String(i + 1).padStart(2)}. ${name.padEnd(29)} ${price.padStart(8)}  ${stock} (${provider})`;
+    });
+    const header = ' #  PRODUCTO                      PRECIO   STOCK (API)\\n' +
+      '---------------------------------------------------------------\\n';
+    const suffix = available.length > 35 ? `\\n\\nMostrando 35 de ${available.length} productos.` : `\\n\\nTotal: ${available.length} productos.`;
+    await ctx.reply('🛍️ <b>PRODUCTOS DISPONIBLES</b>\\n<pre>' +
+      escapeShopHtml(header + rows.join('\\n')) + '</pre>' + escapeShopHtml(suffix),
+      { parse_mode: 'HTML' });
+  } catch (err) {
+    console.error('Error en /productos:', err.message);
+    await ctx.reply('❌ No se pudo cargar el catálogo de productos. Inténtalo más tarde.');
+  }
+});
+
 // --- Estado de las APIs (a pedido, no automático — sin monitoreo continuo) ---
 bot.action('shop_admin_api_status', async (ctx) => {
   if (!isAdmin(ctx.from.id.toString())) return ctx.answerCbQuery();
   await ctx.answerCbQuery();
   await ctx.reply('🔌 Consultando las APIs de la tienda...');
 
-  let digitalcoreLine, vexoranLine;
+  let digitalcoreLine, vexoranLine, qamifyLine;
   try { const bal = await digitalcoreConnector.getBalance(); digitalcoreLine = `✅ DigitalCore — saldo: $${bal.toFixed(2)}`; }
   catch (e) { digitalcoreLine = `❌ DigitalCore — no se pudo consultar (${e.message})`; }
   try { const bal = await vexoranConnector.getBalance(); vexoranLine = `✅ Vexoran — saldo: $${bal.toFixed(2)}`; }
   catch (e) { vexoranLine = `❌ Vexoran — no se pudo consultar (${e.message})`; }
+  try { const bal = await qamifyConnector.getBalance(); qamifyLine = `✅ Qamify — saldo: $${bal.toFixed(2)}`; }
+  catch (e) { qamifyLine = `❌ Qamify — no se pudo consultar (${e.message})`; }
 
-  await ctx.reply(`🔌 <b>ESTADO DE LAS APIs</b>\n\n${digitalcoreLine}\n${vexoranLine}`, {
+  await ctx.reply(`🔌 <b>ESTADO DE LAS APIs</b>\n\n${digitalcoreLine}\n${vexoranLine}\n${qamifyLine}`, {
     parse_mode: 'HTML',
     reply_markup: { inline_keyboard: [[createButton('VOLVER', { callback_data: 'shop_admin_menu' })]] },
   });
@@ -6044,6 +6080,7 @@ app.listen(PORT, '0.0.0.0', async () => {
             { command: 'start', description: 'Iniciar el bot / Ver menú' },
             { command: 'menu', description: 'Mostrar menú principal' },
             { command: 'help', description: 'Mostrar ayuda' },
+            { command: 'productos', description: 'Mostrar productos disponibles en la tienda' },
             { command: 'nova', description: 'Hablar con NOVA — atención al cliente' },
             { command: 'referidos', description: 'Obtener enlace de referidos' },
             { command: 'trialstatus', description: 'Ver estado de prueba gratuita' },
@@ -6056,6 +6093,7 @@ app.listen(PORT, '0.0.0.0', async () => {
     // Cada proveedor puede fallar por separado sin impedir que el bot arranque.
     if (!process.env.DIGITALCORE_API_KEY) console.warn('⚠️ DIGITALCORE_API_KEY no configurada — el catálogo de DigitalCore no se sincronizará.');
     if (!process.env.VEXORAN_API_KEY) console.warn('⚠️ VEXORAN_API_KEY no configurada — el catálogo de Vexoran no se sincronizará.');
+    if (!process.env.QAMIFY_API_KEY) console.warn('⚠️ QAMIFY_API_KEY no configurada — el catálogo de Qamify no se sincronizará.');
 
     syncShopCatalog(db)
       .then(r => console.log('🛍️ Sincronización inicial de la tienda:', JSON.stringify(r)))

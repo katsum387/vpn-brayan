@@ -7,6 +7,7 @@
 
 const digitalcore = require('./digitalcore_connector');
 const vexoran = require('./vexoran_connector');
+const qamify = require('./qamify_connector');
 
 const MARKUP_USD = 3; // markup fijo de la tienda aplicado a los proveedores integrados
 
@@ -21,10 +22,10 @@ function isExplicitTrue(value) {
 }
 
 async function syncShopCatalog(db) {
-  const results = { digitalcore: { ok: false, count: 0 }, vexoran: { ok: false, count: 0 } };
+  const results = { digitalcore: { ok: false, count: 0 }, vexoran: { ok: false, count: 0 }, qamify: { ok: false, count: 0 } };
 
   // Proveedores retirados: desactivar su catálogo anterior sin borrar órdenes ni historial.
-  for (const retiredSource of ['ggsoma', 'qamify', 'warzone']) {
+  for (const retiredSource of ['ggsoma', 'warzone']) {
     try {
       if (typeof db.deactivateShopProductsBySource === 'function') {
         await db.deactivateShopProductsBySource(retiredSource);
@@ -80,11 +81,20 @@ async function syncShopCatalog(db) {
     console.error('❌ Error sincronizando catálogo de Vexoran:', err.message);
   }
 
-  const allProducts = [...digitalcoreProducts, ...vexoranProducts];
+  let qamifyProducts = [];
+  try {
+    qamifyProducts = await qamify.getProducts();
+    results.qamify = { ok: true, count: qamifyProducts.length };
+  } catch (err) {
+    results.qamify = { ok: false, error: err.message };
+    console.error('❌ Error sincronizando catálogo de Qamify:', err.message);
+  }
+
+  const allProducts = [...digitalcoreProducts, ...vexoranProducts, ...qamifyProducts];
 
   // Si todas las APIs fallaron, no se toca el catálogo para evitar desactivarlo
   // por un problema de red pasajero.
-  if (allProducts.length === 0 && !results.digitalcore.ok && !results.vexoran.ok) {
+  if (allProducts.length === 0 && !results.digitalcore.ok && !results.vexoran.ok && !results.qamify.ok) {
     return { ...results, skipped: true, reason: 'todas las APIs fallaron; catálogo no modificado' };
   }
 
@@ -110,6 +120,7 @@ async function syncShopCatalog(db) {
   // vender algo descontinuado, pero conserva el historial de órdenes pasadas.
   if (results.digitalcore.ok) await db.deactivateMissingShopProducts('digitalcore', digitalcoreProducts.map(p => p.external_id));
   if (results.vexoran.ok) await db.deactivateMissingShopProducts('vexoran', vexoranProducts.map(p => p.external_id));
+  if (results.qamify.ok) await db.deactivateMissingShopProducts('qamify', qamifyProducts.map(p => p.external_id));
 
   return { ...results, total_synced: allProducts.length };
 }
