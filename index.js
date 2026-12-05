@@ -4918,59 +4918,124 @@ bot.on('message', async (ctx, next) => {
   return;
 });
 
-// /productos — catálogo en tabla nativa de Telegram (Bot API 10.1+).
+// /productos — catálogo paginado en tabla nativa de Telegram (Bot API 10.1+).
+const SHOP_CATALOG_PAGE_SIZE = 15;
+
+function buildShopCatalogRichPayload(products, requestedPage = 0) {
+  const totalPages = Math.max(1, Math.ceil(products.length / SHOP_CATALOG_PAGE_SIZE));
+  const page = Math.max(0, Math.min(Number.parseInt(requestedPage, 10) || 0, totalPages - 1));
+  const startIndex = page * SHOP_CATALOG_PAGE_SIZE;
+  const shown = products.slice(startIndex, startIndex + SHOP_CATALOG_PAGE_SIZE);
+
+  const cell = (text, align = 'left', isHeader = false) => ({
+    text: String(text),
+    align,
+    valign: 'middle',
+    ...(isHeader ? { is_header: true } : {})
+  });
+
+  const tableRows = [
+    [
+      cell('#', 'center', true),
+      cell('PRODUCTO', 'left', true),
+      cell('PRECIO', 'right', true),
+      cell('STOCK', 'right', true),
+      cell('API', 'left', true)
+    ],
+    ...shown.map((product, index) => {
+      const name = String(product.name || 'Producto').replace(/[\r\n\t]/g, ' ').trim().slice(0, 100);
+      const numericPrice = Number(product.final_price_usd);
+      const price = `$${(Number.isFinite(numericPrice) ? numericPrice : 0).toFixed(2)}`;
+      const stock = Number(product.stock) < 0
+        ? 'Ilimitado'
+        : (product.stock == null ? '—' : String(product.stock));
+      const provider = String(product.source || 'N/D').toUpperCase();
+      return [
+        cell(String(startIndex + index + 1), 'center'),
+        cell(name),
+        cell(price, 'right'),
+        cell(stock, 'right'),
+        cell(provider)
+      ];
+    })
+  ];
+
+  const firstItem = startIndex + 1;
+  const lastItem = startIndex + shown.length;
+  const footer = `Página ${page + 1} de ${totalPages} · Productos ${firstItem}–${lastItem} de ${products.length}`;
+  const keyboard = [];
+  const navigationRow = [];
+  if (page > 0) {
+    navigationRow.push({ text: '⬅️ Anterior', callback_data: `shop_catalog_page:${page - 1}` });
+  }
+  navigationRow.push({ text: `${page + 1}/${totalPages}`, callback_data: `shop_catalog_page:${page}` });
+  if (page < totalPages - 1) {
+    navigationRow.push({ text: 'Siguiente ➡️', callback_data: `shop_catalog_page:${page + 1}` });
+  }
+  if (navigationRow.length > 1) keyboard.push(navigationRow);
+
+  return {
+    page,
+    totalPages,
+    rich_message: {
+      blocks: [
+        { type: 'heading', size: 2, text: '🛍️ PRODUCTOS DISPONIBLES' },
+        { type: 'table', is_bordered: true, is_striped: true, is_compact: true, cells: tableRows },
+        { type: 'footer', text: footer }
+      ]
+    },
+    reply_markup: keyboard.length ? { inline_keyboard: keyboard } : undefined
+  };
+}
+
+async function getAvailableShopCatalogProducts() {
+  const products = await db.getActiveShopProducts();
+  return (products || []).filter(product => product.active && !isShopSoldOut(product));
+}
+
 bot.command('productos', async (ctx) => {
   try {
-    const products = await db.getActiveShopProducts();
-    const available = (products || []).filter(p => p.active && !isShopSoldOut(p));
+    const available = await getAvailableShopCatalogProducts();
     if (!available.length) {
       await ctx.reply('🛍️ No hay productos disponibles en este momento.');
       return;
     }
 
-    const shown = available.slice(0, 35);
-    const tableRows = [
-      [
-        { text: '#', is_header: true, align: 'center' },
-        { text: 'PRODUCTO', is_header: true },
-        { text: 'PRECIO', is_header: true, align: 'right' },
-        { text: 'STOCK', is_header: true, align: 'right' },
-        { text: 'API', is_header: true }
-      ],
-      ...shown.map((p, i) => {
-        const name = String(p.name || 'Producto').replace(/[\r\n\t]/g, ' ').trim().slice(0, 100);
-        const price = `$${Number(p.final_price_usd || 0).toFixed(2)}`;
-        const stock = Number(p.stock) < 0 ? 'Ilimitado' : (p.stock == null ? '—' : String(p.stock));
-        const provider = String(p.source || 'N/D').toUpperCase();
-        return [
-          { text: String(i + 1), align: 'center' },
-          { text: name },
-          { text: price, align: 'right' },
-          { text: stock, align: 'right' },
-          { text: provider }
-        ];
-      })
-    ];
-
-    const footer = available.length > shown.length
-      ? `Mostrando ${shown.length} de ${available.length} productos.`
-      : `Total: ${available.length} productos.`;
-
-    // Usamos sendRichMessage con bloques estructurados: no Markdown, <pre>
-    // ni columnas simuladas con espacios. Telegram renderiza una tabla real.
+    const payload = buildShopCatalogRichPayload(available, 0);
     await ctx.telegram.callApi('sendRichMessage', {
       chat_id: ctx.chat.id,
-      rich_message: {
-        blocks: [
-          { type: 'heading', size: 2, text: '🛍️ PRODUCTOS DISPONIBLES' },
-          { type: 'table', is_bordered: true, is_striped: true, cells: tableRows },
-          { type: 'footer', text: footer }
-        ]
-      }
+      rich_message: payload.rich_message,
+      ...(payload.reply_markup ? { reply_markup: payload.reply_markup } : {})
     });
   } catch (err) {
     console.error('Error en /productos (RichMessage):', err.message);
     await ctx.reply('❌ No se pudo mostrar la tabla de productos. Comprueba que el bot esté usando Telegram Bot API 10.1 o superior.');
+  }
+});
+
+// Navegación de páginas: edita el mismo RichMessage para no llenar el chat.
+bot.action(/^shop_catalog_page:(\d+)$/, async (ctx) => {
+  try {
+    await ctx.answerCbQuery();
+    const requested = Number.parseInt(ctx.match[1], 10);
+    const available = await getAvailableShopCatalogProducts();
+    if (!available.length) {
+      await ctx.editMessageText('🛍️ No hay productos disponibles en este momento.', {
+        reply_markup: { inline_keyboard: [] }
+      }).catch(() => {});
+      return;
+    }
+
+    const payload = buildShopCatalogRichPayload(available, requested);
+    await ctx.telegram.callApi('editMessageText', {
+      chat_id: ctx.callbackQuery.message.chat.id,
+      message_id: ctx.callbackQuery.message.message_id,
+      rich_message: payload.rich_message,
+      ...(payload.reply_markup ? { reply_markup: payload.reply_markup } : { reply_markup: { inline_keyboard: [] } })
+    });
+  } catch (err) {
+    console.error('Error al paginar /productos:', err.message);
+    await ctx.answerCbQuery('No se pudo actualizar la página.').catch(() => {});
   }
 });
 
