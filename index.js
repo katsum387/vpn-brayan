@@ -4928,35 +4928,30 @@ function buildShopCatalogRichPayload(products, requestedPage = 0) {
   const shown = products.slice(startIndex, startIndex + SHOP_CATALOG_PAGE_SIZE);
 
   const cell = (text, align = 'left', isHeader = false) => ({
-    text: String(text),
+    text,
     align,
     valign: 'middle',
     ...(isHeader ? { is_header: true } : {})
   });
 
   const tableRows = [
-    [
-      cell('#', 'center', true),
-      cell('PRODUCTO', 'left', true),
-      cell('PRECIO', 'right', true),
-      cell('STOCK', 'right', true),
-      cell('API', 'left', true)
-    ],
-    ...shown.map((product, index) => {
+    [cell('PRODUCTO', 'left', true), cell('PRECIO', 'right', true)],
+    ...shown.map(product => {
       const name = String(product.name || 'Producto').replace(/[\r\n\t]/g, ' ').trim().slice(0, 100);
       const numericPrice = Number(product.final_price_usd);
       const price = `$${(Number.isFinite(numericPrice) ? numericPrice : 0).toFixed(2)}`;
-      const stock = Number(product.stock) < 0
-        ? 'Ilimitado'
-        : (product.stock == null ? '—' : String(product.stock));
-      const provider = String(product.source || 'N/D').toUpperCase();
-      return [
-        cell(String(startIndex + index + 1), 'center'),
-        cell(name),
-        cell(price, 'right'),
-        cell(stock, 'right'),
-        cell(provider)
+
+      // Reutiliza el emoji premium de la familia que ya aparece en la tienda.
+      // Para productos sin emoji de marca, utiliza el emoji genérico de producto.
+      const familyEmoji = getShopFamilyEmoji(getShopFamily(product));
+      const emojiId = familyEmoji || SHOP_CONFIRM_EMOJIS.product;
+      const alternativeText = familyEmoji ? '✨' : '🛍️';
+      const productRichText = [
+        { type: 'custom_emoji', custom_emoji_id: String(emojiId), alternative_text: alternativeText },
+        ` ${name}`
       ];
+
+      return [cell(productRichText), cell(price, 'right')];
     })
   ];
 
@@ -4965,13 +4960,9 @@ function buildShopCatalogRichPayload(products, requestedPage = 0) {
   const footer = `Página ${page + 1} de ${totalPages} · Productos ${firstItem}–${lastItem} de ${products.length}`;
   const keyboard = [];
   const navigationRow = [];
-  if (page > 0) {
-    navigationRow.push({ text: '⬅️ Anterior', callback_data: `shop_catalog_page:${page - 1}` });
-  }
+  if (page > 0) navigationRow.push({ text: '⬅️ Anterior', callback_data: `shop_catalog_page:${page - 1}` });
   navigationRow.push({ text: `${page + 1}/${totalPages}`, callback_data: `shop_catalog_page:${page}` });
-  if (page < totalPages - 1) {
-    navigationRow.push({ text: 'Siguiente ➡️', callback_data: `shop_catalog_page:${page + 1}` });
-  }
+  if (page < totalPages - 1) navigationRow.push({ text: 'Siguiente ➡️', callback_data: `shop_catalog_page:${page + 1}` });
   if (navigationRow.length > 1) keyboard.push(navigationRow);
 
   return {
@@ -5013,7 +5004,8 @@ bot.command('productos', async (ctx) => {
   }
 });
 
-// Navegación de páginas: edita el mismo RichMessage para no llenar el chat.
+// Navegación paginada. Enviamos la nueva página y eliminamos la anterior para
+// conservar los custom emoji premium, que pueden perderse al editar RichMessage.
 bot.action(/^shop_catalog_page:(\d+)$/, async (ctx) => {
   try {
     await ctx.answerCbQuery();
@@ -5027,12 +5019,15 @@ bot.action(/^shop_catalog_page:(\d+)$/, async (ctx) => {
     }
 
     const payload = buildShopCatalogRichPayload(available, requested);
-    await ctx.telegram.callApi('editMessageText', {
+    await ctx.telegram.callApi('sendRichMessage', {
       chat_id: ctx.callbackQuery.message.chat.id,
-      message_id: ctx.callbackQuery.message.message_id,
       rich_message: payload.rich_message,
-      ...(payload.reply_markup ? { reply_markup: payload.reply_markup } : { reply_markup: { inline_keyboard: [] } })
+      ...(payload.reply_markup ? { reply_markup: payload.reply_markup } : {})
     });
+    await ctx.telegram.deleteMessage(
+      ctx.callbackQuery.message.chat.id,
+      ctx.callbackQuery.message.message_id
+    ).catch(() => {});
   } catch (err) {
     console.error('Error al paginar /productos:', err.message);
     await ctx.answerCbQuery('No se pudo actualizar la página.').catch(() => {});
