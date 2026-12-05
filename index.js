@@ -4918,7 +4918,7 @@ bot.on('message', async (ctx, next) => {
   return;
 });
 
-// /productos — catálogo en filas legibles (Telegram no admite tablas HTML reales).
+// /productos — catálogo en tabla nativa de Telegram (Bot API 10.1+).
 bot.command('productos', async (ctx) => {
   try {
     const products = await db.getActiveShopProducts();
@@ -4929,29 +4929,48 @@ bot.command('productos', async (ctx) => {
     }
 
     const shown = available.slice(0, 35);
-    const lines = shown.map((p, i) => {
-      const name = escapeShopHtml(String(p.name || 'Producto').replace(/[\r\n\t]/g, ' ').slice(0, 80));
-      const price = `$${Number(p.final_price_usd || 0).toFixed(2)}`;
-      const stock = Number(p.stock) < 0 ? 'Ilimitado' : (p.stock == null ? '—' : String(p.stock));
-      const provider = escapeShopHtml(String(p.source || 'N/D').toUpperCase());
-      return `<b>${String(i + 1).padStart(2, '0')}. ${name}</b>\n   💵 Precio: ${price}  |  📦 Stock: ${escapeShopHtml(stock)}  |  🔌 API: ${provider}`;
-    });
+    const tableRows = [
+      [
+        { text: '#', is_header: true, align: 'center' },
+        { text: 'PRODUCTO', is_header: true },
+        { text: 'PRECIO', is_header: true, align: 'right' },
+        { text: 'STOCK', is_header: true, align: 'right' },
+        { text: 'API', is_header: true }
+      ],
+      ...shown.map((p, i) => {
+        const name = String(p.name || 'Producto').replace(/[\r\n\t]/g, ' ').trim().slice(0, 100);
+        const price = `$${Number(p.final_price_usd || 0).toFixed(2)}`;
+        const stock = Number(p.stock) < 0 ? 'Ilimitado' : (p.stock == null ? '—' : String(p.stock));
+        const provider = String(p.source || 'N/D').toUpperCase();
+        return [
+          { text: String(i + 1), align: 'center' },
+          { text: name },
+          { text: price, align: 'right' },
+          { text: stock, align: 'right' },
+          { text: provider }
+        ];
+      })
+    ];
 
-    // Telegram no soporta tablas HTML ni conserva de forma fiable el espaciado
-    // de columnas; se presentan filas claras y se envían en bloques seguros.
-    const chunks = [];
-    for (let i = 0; i < lines.length; i += 10) chunks.push(lines.slice(i, i + 10));
-    for (let i = 0; i < chunks.length; i++) {
-      const heading = i === 0 ? '🛍️ <b>PRODUCTOS DISPONIBLES</b>\n\n' : `🛍️ <b>PRODUCTOS DISPONIBLES (continuación ${i + 1}/${chunks.length})</b>\n\n`;
-      await ctx.reply(heading + chunks[i].join('\n\n'), { parse_mode: 'HTML' });
-    }
-    const suffix = available.length > shown.length
+    const footer = available.length > shown.length
       ? `Mostrando ${shown.length} de ${available.length} productos.`
       : `Total: ${available.length} productos.`;
-    await ctx.reply(`📋 ${suffix}`);
+
+    // Usamos sendRichMessage con bloques estructurados: no Markdown, <pre>
+    // ni columnas simuladas con espacios. Telegram renderiza una tabla real.
+    await ctx.telegram.callApi('sendRichMessage', {
+      chat_id: ctx.chat.id,
+      rich_message: {
+        blocks: [
+          { type: 'heading', size: 2, text: '🛍️ PRODUCTOS DISPONIBLES' },
+          { type: 'table', is_bordered: true, is_striped: true, cells: tableRows },
+          { type: 'footer', text: footer }
+        ]
+      }
+    });
   } catch (err) {
-    console.error('Error en /productos:', err.message);
-    await ctx.reply('❌ No se pudo cargar el catálogo de productos. Inténtalo más tarde.');
+    console.error('Error en /productos (RichMessage):', err.message);
+    await ctx.reply('❌ No se pudo mostrar la tabla de productos. Comprueba que el bot esté usando Telegram Bot API 10.1 o superior.');
   }
 });
 
