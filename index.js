@@ -4918,7 +4918,7 @@ bot.on('message', async (ctx, next) => {
   return;
 });
 
-// /productos — catálogo disponible en formato de tabla.
+// /productos — catálogo en filas legibles (Telegram no admite tablas HTML reales).
 bot.command('productos', async (ctx) => {
   try {
     const products = await db.getActiveShopProducts();
@@ -4928,19 +4928,27 @@ bot.command('productos', async (ctx) => {
       return;
     }
 
-    const rows = available.slice(0, 35).map((p, i) => {
-      const name = String(p.name || 'Producto').replace(/[\\r\\n\\t]/g, ' ').slice(0, 29);
+    const shown = available.slice(0, 35);
+    const lines = shown.map((p, i) => {
+      const name = escapeShopHtml(String(p.name || 'Producto').replace(/[\r\n\t]/g, ' ').slice(0, 80));
       const price = `$${Number(p.final_price_usd || 0).toFixed(2)}`;
       const stock = Number(p.stock) < 0 ? 'Ilimitado' : (p.stock == null ? '—' : String(p.stock));
-      const provider = String(p.source || '').toUpperCase();
-      return `${String(i + 1).padStart(2)}. ${name.padEnd(29)} ${price.padStart(8)}  ${stock} (${provider})`;
+      const provider = escapeShopHtml(String(p.source || 'N/D').toUpperCase());
+      return `<b>${String(i + 1).padStart(2, '0')}. ${name}</b>\n   💵 Precio: ${price}  |  📦 Stock: ${escapeShopHtml(stock)}  |  🔌 API: ${provider}`;
     });
-    const header = ' #  PRODUCTO                      PRECIO   STOCK (API)\\n' +
-      '---------------------------------------------------------------\\n';
-    const suffix = available.length > 35 ? `\\n\\nMostrando 35 de ${available.length} productos.` : `\\n\\nTotal: ${available.length} productos.`;
-    await ctx.reply('🛍️ <b>PRODUCTOS DISPONIBLES</b>\\n<pre>' +
-      escapeShopHtml(header + rows.join('\\n')) + '</pre>' + escapeShopHtml(suffix),
-      { parse_mode: 'HTML' });
+
+    // Telegram no soporta tablas HTML ni conserva de forma fiable el espaciado
+    // de columnas; se presentan filas claras y se envían en bloques seguros.
+    const chunks = [];
+    for (let i = 0; i < lines.length; i += 10) chunks.push(lines.slice(i, i + 10));
+    for (let i = 0; i < chunks.length; i++) {
+      const heading = i === 0 ? '🛍️ <b>PRODUCTOS DISPONIBLES</b>\n\n' : `🛍️ <b>PRODUCTOS DISPONIBLES (continuación ${i + 1}/${chunks.length})</b>\n\n`;
+      await ctx.reply(heading + chunks[i].join('\n\n'), { parse_mode: 'HTML' });
+    }
+    const suffix = available.length > shown.length
+      ? `Mostrando ${shown.length} de ${available.length} productos.`
+      : `Total: ${available.length} productos.`;
+    await ctx.reply(`📋 ${suffix}`);
   } catch (err) {
     console.error('Error en /productos:', err.message);
     await ctx.reply('❌ No se pudo cargar el catálogo de productos. Inténtalo más tarde.');
