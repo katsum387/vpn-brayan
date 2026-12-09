@@ -3083,6 +3083,12 @@ const SHOP_FAMILY_EMOJIS = {
   business2m: '5882148571628704558',
   career2m: '5882148571628704558',
   apiorderstest: '5001385701321738129',
+  githubstudent: '6240041616514489447',
+  grock: '6179337489350663129',
+  grok: '6179337489350663129',
+  picsart: '5440533024867394333',
+  photoroommax: '6165433627946524386',
+  pocketfm: '5771736352701817282',
 };
 
 function getShopFamilyEmoji(family) {
@@ -3098,6 +3104,11 @@ function shopTgEmoji(id, fallback) {
 // "ChatGPT 1M", etc. aparezcan como productos separados.
 const SHOP_FAMILY_RULES = [
   // Familias añadidas para asociar los emojis personalizados por marca.
+  { label: 'GitHub Student', patterns: [/\bgithub\s*student\b/i, /\bgithub\s*education\b/i] },
+  { label: 'PhotoRoom Max', patterns: [/\bphoto\s*room\s*max\b/i, /\bphotoroom\s*max\b/i] },
+  { label: 'PocketFM', patterns: [/\bpocket\s*fm\b/i, /\bpocketfm\b/i] },
+  { label: 'Picsart', patterns: [/\bpics\s*art\b/i, /\bpicsart\b/i] },
+  { label: 'Grock', patterns: [/\bgrock\b/i, /\bgrok\b/i] },
   { label: 'SuperGrock 9-10D', patterns: [/\bsuper\s*grock\s*9\s*[-–]?\s*10\s*d\b/i, /\bsupergrock\s*9\s*[-–]?\s*10\s*d\b/i, /\bsuper\s*grok\s*9\s*[-–]?\s*10\s*d\b/i, /\bsupergrok\s*9\s*[-–]?\s*10\s*d\b/i] },
   { label: 'Sales Navigator', patterns: [/\bsales\s*navigator\b/i] },
   { label: 'Warp Build', patterns: [/\bwarp\s*build\b/i] },
